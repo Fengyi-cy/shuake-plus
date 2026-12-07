@@ -186,11 +186,16 @@ function skjChoiceControl(el) {
 
 function skjChoiceSelected(el) {
   const control = skjChoiceControl(el);
-  if (control && /^(radio|checkbox)$/i.test(control.type || '')) return !!control.checked;
-  return [control, el].filter(Boolean).some(node =>
+  if (control && /^(radio|checkbox)$/i.test(control.type || '') && control.checked) return true;
+  const numOpt = el.querySelector?.('.num_option_dx, .num_option') || null;
+  if ([control, numOpt, el].filter(Boolean).some(node =>
     node.getAttribute('aria-checked') === 'true' ||
     ['check_answer', 'check_answer_dx', 'is-checked'].some(name => node.classList.contains(name))
-  );
+  )) return true;
+  try {
+    if (el.querySelector?.('.check_answer, .check_answer_dx, .is-checked, [aria-checked="true"]')) return true;
+  } catch (e) {}
+  return false;
 }
 
 /** 严格判断词匹配，不能把 false 中的字母或“不正确”当成 true。 */

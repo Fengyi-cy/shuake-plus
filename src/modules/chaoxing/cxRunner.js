@@ -24,7 +24,9 @@ class CxCourseRunner {
     this.drainRetry = 0;
     this.jumpLock = 0;
     this.failCount = 0;
+    this.nextClickCount = 0;
     this.blockedQuizKey = '';
+    this.blockedNextRouteKey = '';
     this.warnedIds = new Set();
   }
 
@@ -41,7 +43,9 @@ class CxCourseRunner {
     this.drainRetry = 0;
     this.jumpLock = 0;
     this.failCount = 0;
+    this.nextClickCount = 0;
     this.blockedQuizKey = '';
+    this.blockedNextRouteKey = '';
   }
 
   /** 取消当前任务，但保留当前队列/路由，供手动强制跳转使用 */
@@ -82,6 +86,8 @@ class CxCourseRunner {
       this.drainedAt = 0;
       this.drainRetry = 0;
       this.failCount = 0;
+      this.nextClickCount = 0;
+      this.blockedNextRouteKey = '';
       AppState.log('检测到学习页面切换，正在重新识别任务点...');
       return true;
     }
@@ -89,6 +95,15 @@ class CxCourseRunner {
     if (this.running) return true;
     if (Date.now() < this.jumpLock) return true;
     if (this.completed) return true;
+    if (this.blockedNextRouteKey && this.blockedNextRouteKey === this.routeKey) {
+      if (!this.hasPendingWorkTask()) {
+        this.blockedNextRouteKey = '';
+        this.nextClickCount = 0;
+        AppState.log('检测到当前章节测验已提交，恢复自动跳转【下一节】');
+      } else {
+        return true;
+      }
+    }
 
     if (!this.queue) {
       const tasks = CxDom.listTasks();
@@ -519,13 +534,25 @@ class CxCourseRunner {
 
     AppState.log('检测到章节测验任务点，启动 AI 自动答题...');
     const res = await this.va.examAssist.solveCxWorkDoc(doc, config, {
-      cancelled: () => this.epoch !== epoch || !getConfig().examEnabled
+      cancelled: () => this.epoch !== epoch || !getConfig().examEnabled,
+      resolveDoc: () => {
+        const fr = CxDom.taskIframeOf(CxDom.studyDoc(), task);
+        return (fr ? CxDom.workDoc(fr) : null) || doc;
+      }
     });
     if (this.epoch !== epoch || res.status === 'paused') return 'paused';
     AppState.log(
       `章节测验处理完成：${res.reason || res.status}`,
       res.submitSafe === false ? 'warn' : 'info'
     );
+    if (res.submitSafe === false && this.hasPendingWorkTask()) {
+      this.blockedNextRouteKey = this.routeKey;
+      AppState.log(
+        `当前章节测验尚未提交（${res.reason || res.status}），已暂停自动跳转【下一节】避免循环；提交后将自动继续`,
+        'warn'
+      );
+      return 'paused';
+    }
     return 'done';
   }
 
@@ -595,6 +622,7 @@ class CxCourseRunner {
     if (Date.now() - this.drainedAt < 2500) return;
     this.drainedAt = Date.now();
 
+    if (this.blockedNextRouteKey && this.blockedNextRouteKey === this.routeKey) return 'paused';
     const liveConfig = getConfig();
     if (!liveConfig.autoNext) {
       skjLogOnce(`cx-auto-next-off-${this.routeKey}`, '当前页面任务点已全部处理完毕（自动连续播放已关闭）');
@@ -643,6 +671,12 @@ class CxCourseRunner {
     if (this.epoch !== epoch) return 'navigating';
     if (!getConfig().autoNext) return 'paused';
     if (next) {
+      if (this.nextClickCount >= 2) {
+        this.blockedNextRouteKey = this.routeKey;
+        AppState.log('连续尝试跳转【下一节】均未离开当前章节（可能存在未提交的测验或闯关限制），已暂停自动跳转；手动提交后将自动继续', 'warn');
+        return 'paused';
+      }
+      this.nextClickCount += 1;
       AppState.log('任务点已全部完成，点击【下一节】继续学习');
       skjHumanClick(next);
       this.jumpLock = Date.now() + 6000;
@@ -653,6 +687,12 @@ class CxCourseRunner {
     // 2) 不同壳版本的备用【下一节】入口
     const alt = this.findVisible('.nextChapter, #prevNextFocus .nextChapter, a.next-node, a.nextChapter');
     if (alt && getConfig().autoNext) {
+      if (this.nextClickCount >= 2) {
+        this.blockedNextRouteKey = this.routeKey;
+        AppState.log('连续尝试跳转【下一节】均未离开当前章节（可能存在未提交的测验或闯关限制），已暂停自动跳转；手动提交后将自动继续', 'warn');
+        return 'paused';
+      }
+      this.nextClickCount += 1;
       AppState.log('【下一节】按钮不可见，尝试点击备用跳转入口');
       skjHumanClick(alt);
       this.jumpLock = Date.now() + 6000;
@@ -689,7 +729,53 @@ class CxCourseRunner {
     return null;
   }
 
-  /** 自动确认“任务点未完成”提示弹窗（与参考扩展同样的探测节奏） */
+  /** 当前页是否仍存在未提交的章节测验任务点 */
+  hasPendingWorkTask() {
+    if (!Array.isArray(this.queue) || !this.queue.length) return false;
+    const doc = CxDom.studyDoc();
+    if (!doc) return false;
+    return this.queue.some((task) => {
+      if (task.type !== 'work') return false;
+      try {
+        const fr = CxDom.taskIframeOf(doc, task);
+        if (!fr) return false;
+        if (CxDom.hasDoneKnowledge(fr)) return false;
+        const workDoc = CxDom.workDoc(fr);
+        if (!workDoc) return false;
+        const status = CxDom.workStatus(workDoc);
+        return !['complete', 'pendingReview', 'teacherIncomplete'].includes(status);
+      } catch (e) {
+        return false;
+      }
+    });
+  }
+
+  /** 从“任务点未完成”提示弹窗中精确查找继续/下一节按钮，严禁误点“返回/取消” */
+  findJobFinishConfirmButton(tip) {
+    const isCancelText = (text) => /返回|取消|留|关闭|否|我知道了|知道了/.test(text);
+    const isConfirmText = (text) => /下一节|下一章|继续|确定|确认|仍然进入|强制进入/.test(text);
+    const btnText = (el) => String(el?.innerText || el?.value || '').replace(/\s+/g, '').trim();
+    if (tip) {
+      try {
+        const direct = tip.querySelector('.popBottom .nextChapter, .nextChapter');
+        if (direct && skjIsDisplayed(direct) && !isCancelText(btnText(direct))) return direct;
+      } catch (e) {}
+      try {
+        const candidates = Array.from(tip.querySelectorAll('.popBottom a, .popBottom button, a, button'));
+        const matched = candidates.find((el) => {
+          if (!skjIsDisplayed(el)) return false;
+          const text = btnText(el);
+          return !!text && !isCancelText(text) && isConfirmText(text);
+        });
+        if (matched) return matched;
+      } catch (e) {}
+      return null;
+    }
+    const fallback = this.findVisible('.popBottom .nextChapter');
+    return fallback && !isCancelText(btnText(fallback)) ? fallback : null;
+  }
+
+  /** 自动确认“任务点未完成”提示弹窗（仅点击确认/下一节，绝不误点返回） */
   handleJobFinishTip(expectedRouteKey = this.routeKey) {
     const check = () => {
       try {
@@ -697,9 +783,7 @@ class CxCourseRunner {
         const currentRoute = CxDom.routeInfo();
         if (currentRoute && currentRoute.key !== expectedRouteKey) return;
         const tip = this.findVisible('.jobFinishTip');
-        const btn = tip
-          ? tip.querySelector('.popBottom .nextChapter, .popBottom a')
-          : this.findVisible('.popBottom .nextChapter');
+        const btn = this.findJobFinishConfirmButton(tip);
         if (!btn) return;
         skjLogOnce('cx-jobfinishtip', '检测到平台【任务点未完成】提示，已自动确认继续下一节', 'warn');
         skjHumanClick(btn);

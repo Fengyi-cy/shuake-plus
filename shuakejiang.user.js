@@ -1,14 +1,14 @@
 // ==UserScript==
-// @name         刷课酱 - 网课视频助手 & AI 解题助手
-// @namespace    https://github.com/jellyfish-p/shuakejiang
-// @version      2.2.6
-// @description  刷课酱 - 超星学习通、智慧树等网课助手：支持视频自动播放、自动连播、倍速播放、静音、防暂停；按当前页面任务点队列依次推进，视频结束后继续处理章节测验，不回头跳转旧章节，全部完成后自动停止；解题助手全面升级为 OpenAI 兼容接口，支持自定义 API Key、Base URL 与模型名称（如 DeepSeek、GPT-4o 等），实现高精度题目识别与全自动答题！
-// @author       jellyfish-p
+// @name         刷课 Plus - 网课视频 & AI 自动答题助手
+// @namespace    https://github.com/Fengyi-cy/shuake-plus
+// @version      2.2.7
+// @description  基于 jellyfish-p/shuakejiang 二次修复：修复超星新版章节测验选项校验误判、提交按钮/确认弹窗匹配不全、未完成提示误点返回及死循环问题；支持自定义 OpenAI/DeepSeek/本地模型接口。
+// @author       jellyfish-p, Fengyi-cy
 // @license      MIT
-// @homepageURL  https://github.com/jellyfish-p/shuakejiang
-// @supportURL   https://github.com/jellyfish-p/shuakejiang/issues
-// @updateURL    https://raw.githubusercontent.com/jellyfish-p/shuakejiang/main/shuakejiang.user.js
-// @downloadURL  https://raw.githubusercontent.com/jellyfish-p/shuakejiang/main/shuakejiang.user.js
+// @homepageURL  https://github.com/Fengyi-cy/shuake-plus
+// @supportURL   https://github.com/Fengyi-cy/shuake-plus/issues
+// @updateURL    https://raw.githubusercontent.com/Fengyi-cy/shuake-plus/main/shuakejiang.user.js
+// @downloadURL  https://raw.githubusercontent.com/Fengyi-cy/shuake-plus/main/shuakejiang.user.js
 // @match        *://*.chaoxing.com/*
 // @match        *://*.xuexitong.com/*
 // @match        *://*.zhihuishu.com/*
@@ -291,11 +291,16 @@
 
   function skjChoiceSelected(el) {
     const control = skjChoiceControl(el);
-    if (control && /^(radio|checkbox)$/i.test(control.type || '')) return !!control.checked;
-    return [control, el].filter(Boolean).some(node =>
+    if (control && /^(radio|checkbox)$/i.test(control.type || '') && control.checked) return true;
+    const numOpt = el.querySelector?.('.num_option_dx, .num_option') || null;
+    if ([control, numOpt, el].filter(Boolean).some(node =>
       node.getAttribute('aria-checked') === 'true' ||
       ['check_answer', 'check_answer_dx', 'is-checked'].some(name => node.classList.contains(name))
-    );
+    )) return true;
+    try {
+      if (el.querySelector?.('.check_answer, .check_answer_dx, .is-checked, [aria-checked="true"]')) return true;
+    } catch (e) {}
+    return false;
   }
 
   /** 严格判断词匹配，不能把 false 中的字母或“不正确”当成 true。 */
@@ -22787,7 +22792,9 @@
       this.drainRetry = 0;
       this.jumpLock = 0;
       this.failCount = 0;
+      this.nextClickCount = 0;
       this.blockedQuizKey = '';
+      this.blockedNextRouteKey = '';
       this.warnedIds = new Set();
     }
 
@@ -22804,7 +22811,9 @@
       this.drainRetry = 0;
       this.jumpLock = 0;
       this.failCount = 0;
+      this.nextClickCount = 0;
       this.blockedQuizKey = '';
+      this.blockedNextRouteKey = '';
     }
 
     /** 取消当前任务，但保留当前队列/路由，供手动强制跳转使用 */
@@ -22845,6 +22854,8 @@
         this.drainedAt = 0;
         this.drainRetry = 0;
         this.failCount = 0;
+        this.nextClickCount = 0;
+        this.blockedNextRouteKey = '';
         AppState.log('检测到学习页面切换，正在重新识别任务点...');
         return true;
       }
@@ -22852,6 +22863,15 @@
       if (this.running) return true;
       if (Date.now() < this.jumpLock) return true;
       if (this.completed) return true;
+      if (this.blockedNextRouteKey && this.blockedNextRouteKey === this.routeKey) {
+        if (!this.hasPendingWorkTask()) {
+          this.blockedNextRouteKey = '';
+          this.nextClickCount = 0;
+          AppState.log('检测到当前章节测验已提交，恢复自动跳转【下一节】');
+        } else {
+          return true;
+        }
+      }
 
       if (!this.queue) {
         const tasks = CxDom.listTasks();
@@ -23282,13 +23302,25 @@
 
       AppState.log('检测到章节测验任务点，启动 AI 自动答题...');
       const res = await this.va.examAssist.solveCxWorkDoc(doc, config, {
-        cancelled: () => this.epoch !== epoch || !getConfig().examEnabled
+        cancelled: () => this.epoch !== epoch || !getConfig().examEnabled,
+        resolveDoc: () => {
+          const fr = CxDom.taskIframeOf(CxDom.studyDoc(), task);
+          return (fr ? CxDom.workDoc(fr) : null) || doc;
+        }
       });
       if (this.epoch !== epoch || res.status === 'paused') return 'paused';
       AppState.log(
         `章节测验处理完成：${res.reason || res.status}`,
         res.submitSafe === false ? 'warn' : 'info'
       );
+      if (res.submitSafe === false && this.hasPendingWorkTask()) {
+        this.blockedNextRouteKey = this.routeKey;
+        AppState.log(
+          `当前章节测验尚未提交（${res.reason || res.status}），已暂停自动跳转【下一节】避免循环；提交后将自动继续`,
+          'warn'
+        );
+        return 'paused';
+      }
       return 'done';
     }
 
@@ -23358,6 +23390,7 @@
       if (Date.now() - this.drainedAt < 2500) return;
       this.drainedAt = Date.now();
 
+      if (this.blockedNextRouteKey && this.blockedNextRouteKey === this.routeKey) return 'paused';
       const liveConfig = getConfig();
       if (!liveConfig.autoNext) {
         skjLogOnce(`cx-auto-next-off-${this.routeKey}`, '当前页面任务点已全部处理完毕（自动连续播放已关闭）');
@@ -23406,6 +23439,12 @@
       if (this.epoch !== epoch) return 'navigating';
       if (!getConfig().autoNext) return 'paused';
       if (next) {
+        if (this.nextClickCount >= 2) {
+          this.blockedNextRouteKey = this.routeKey;
+          AppState.log('连续尝试跳转【下一节】均未离开当前章节（可能存在未提交的测验或闯关限制），已暂停自动跳转；手动提交后将自动继续', 'warn');
+          return 'paused';
+        }
+        this.nextClickCount += 1;
         AppState.log('任务点已全部完成，点击【下一节】继续学习');
         skjHumanClick(next);
         this.jumpLock = Date.now() + 6000;
@@ -23416,6 +23455,12 @@
       // 2) 不同壳版本的备用【下一节】入口
       const alt = this.findVisible('.nextChapter, #prevNextFocus .nextChapter, a.next-node, a.nextChapter');
       if (alt && getConfig().autoNext) {
+        if (this.nextClickCount >= 2) {
+          this.blockedNextRouteKey = this.routeKey;
+          AppState.log('连续尝试跳转【下一节】均未离开当前章节（可能存在未提交的测验或闯关限制），已暂停自动跳转；手动提交后将自动继续', 'warn');
+          return 'paused';
+        }
+        this.nextClickCount += 1;
         AppState.log('【下一节】按钮不可见，尝试点击备用跳转入口');
         skjHumanClick(alt);
         this.jumpLock = Date.now() + 6000;
@@ -23452,7 +23497,53 @@
       return null;
     }
 
-    /** 自动确认“任务点未完成”提示弹窗（与参考扩展同样的探测节奏） */
+    /** 当前页是否仍存在未提交的章节测验任务点 */
+    hasPendingWorkTask() {
+      if (!Array.isArray(this.queue) || !this.queue.length) return false;
+      const doc = CxDom.studyDoc();
+      if (!doc) return false;
+      return this.queue.some((task) => {
+        if (task.type !== 'work') return false;
+        try {
+          const fr = CxDom.taskIframeOf(doc, task);
+          if (!fr) return false;
+          if (CxDom.hasDoneKnowledge(fr)) return false;
+          const workDoc = CxDom.workDoc(fr);
+          if (!workDoc) return false;
+          const status = CxDom.workStatus(workDoc);
+          return !['complete', 'pendingReview', 'teacherIncomplete'].includes(status);
+        } catch (e) {
+          return false;
+        }
+      });
+    }
+
+    /** 从“任务点未完成”提示弹窗中精确查找继续/下一节按钮，严禁误点“返回/取消” */
+    findJobFinishConfirmButton(tip) {
+      const isCancelText = (text) => /返回|取消|留|关闭|否|我知道了|知道了/.test(text);
+      const isConfirmText = (text) => /下一节|下一章|继续|确定|确认|仍然进入|强制进入/.test(text);
+      const btnText = (el) => String(el?.innerText || el?.value || '').replace(/\s+/g, '').trim();
+      if (tip) {
+        try {
+          const direct = tip.querySelector('.popBottom .nextChapter, .nextChapter');
+          if (direct && skjIsDisplayed(direct) && !isCancelText(btnText(direct))) return direct;
+        } catch (e) {}
+        try {
+          const candidates = Array.from(tip.querySelectorAll('.popBottom a, .popBottom button, a, button'));
+          const matched = candidates.find((el) => {
+            if (!skjIsDisplayed(el)) return false;
+            const text = btnText(el);
+            return !!text && !isCancelText(text) && isConfirmText(text);
+          });
+          if (matched) return matched;
+        } catch (e) {}
+        return null;
+      }
+      const fallback = this.findVisible('.popBottom .nextChapter');
+      return fallback && !isCancelText(btnText(fallback)) ? fallback : null;
+    }
+
+    /** 自动确认“任务点未完成”提示弹窗（仅点击确认/下一节，绝不误点返回） */
     handleJobFinishTip(expectedRouteKey = this.routeKey) {
       const check = () => {
         try {
@@ -23460,9 +23551,7 @@
           const currentRoute = CxDom.routeInfo();
           if (currentRoute && currentRoute.key !== expectedRouteKey) return;
           const tip = this.findVisible('.jobFinishTip');
-          const btn = tip
-            ? tip.querySelector('.popBottom .nextChapter, .popBottom a')
-            : this.findVisible('.popBottom .nextChapter');
+          const btn = this.findJobFinishConfirmButton(tip);
           if (!btn) return;
           skjLogOnce('cx-jobfinishtip', '检测到平台【任务点未完成】提示，已自动确认继续下一节', 'warn');
           skjHumanClick(btn);
@@ -24657,12 +24746,18 @@
         const reason = await this.saveCxWork(doc, {
           submit: true,
           cancelled,
-          allowDisabled: !respectEnabled
+          allowDisabled: !respectEnabled,
+          resolveDoc: options.resolveDoc
         });
         if (reason === 'cancelled') return { status: 'paused', reason, submitSafe: false };
         return { status: 'done', reason, submitSafe: reason === 'submitted' };
       }
-      const saved = await this.saveCxWork(doc, { submit: false, cancelled, allowDisabled: !respectEnabled });
+      const saved = await this.saveCxWork(doc, {
+        submit: false,
+        cancelled,
+        allowDisabled: !respectEnabled,
+        resolveDoc: options.resolveDoc
+      });
       if (saved === 'cancelled') return { status: 'paused', reason: saved, submitSafe: false };
       return {
         status: saved === 'error' ? 'failed' : 'done',
@@ -24908,9 +25003,48 @@
       for (const selector of ['#workpop', '#workpopFocus', '.workpop', '#popup_container']) {
         for (const doc of docs) {
           try {
-            const el = doc.querySelector(selector);
-            const popup = this.workPopupRoot(el);
-            if (popup && skjIsDeepVisible(popup)) return popup;
+            const list = Array.from(doc.querySelectorAll(selector));
+            if (!list.length) {
+              const single = doc.querySelector(selector);
+              if (single) list.push(single);
+            }
+            for (const el of list) {
+              const popup = this.workPopupRoot(el);
+              if (popup && skjIsDeepVisible(popup)) return popup;
+            }
+          } catch (e) {}
+        }
+      }
+      const fallbackSelectors = [
+        '#submitTest',
+        '#confirmSubWin',
+        '.confirmSubWin',
+        '#submitConfirm',
+        '.submitConfirm',
+        '.maskDiv .popDiv',
+        '.popDiv',
+        '.maskDiv',
+        '.el-message-box',
+        '.cx-dialog'
+      ];
+      for (const selector of fallbackSelectors) {
+        for (const doc of docs) {
+          try {
+            const list = Array.from(doc.querySelectorAll(selector));
+            if (!list.length) {
+              const single = doc.querySelector(selector);
+              if (single) list.push(single);
+            }
+            for (const el of list) {
+              const popup = this.workPopupRoot(el);
+              if (!popup || !skjIsDeepVisible(popup)) continue;
+              if (popup.classList?.contains('jobFinishTip') || popup.querySelector?.('.jobFinishTip')) continue;
+              const text = this.readPopupContent(extra, popup);
+              const hasAction = !!popup.querySelector?.('#popok, .popok, .confirm, .bluebtn, .jb_btn');
+              if (hasAction || /提交|交卷|确定|确认|未做完|未完成|未作答|漏答|及格|保存/.test(text)) {
+                return popup;
+              }
+            }
           } catch (e) {}
         }
       }
@@ -24920,7 +25054,7 @@
     /** #workpopFocus 在实际学习页只是标题栏，正文/按钮位于外围 #workpop。 */
     workPopupRoot(el) {
       if (!el) return null;
-      return el.closest('#workpop, .workpop, #popup_container') || el;
+      return el.closest('#workpop, .workpop, #popup_container, #submitTest, #confirmSubWin, .confirmSubWin, #submitConfirm, .submitConfirm, .popDiv') || el;
     }
 
     /** 定位当前聚焦提示所属的完整弹窗，兼容独立的旧式弹窗。 */
@@ -24937,7 +25071,7 @@
 
     readPopupContent(extra = [], popup = null) {
       const docs = popup ? [popup] : this.collectDocs(extra);
-      for (const selector of ['#popcontent', '.popcontent', '.popBottom .content']) {
+      for (const selector of ['#popcontent', '.popcontent', '.popBottom .content', '.popWord', '.popText', '.pop_content', '.el-message-box__message']) {
         const el = skjQueryDocs(docs, selector);
         if (el) return el.innerText || '';
       }
@@ -24953,6 +25087,86 @@
       return false;
     }
 
+    clickPopupButtonByText(extra = [], pattern, excludePattern = null, popup = null) {
+      const roots = popup ? [popup] : this.collectDocs(extra);
+      for (const root of roots) {
+        const candidates = Array.from(root.querySelectorAll('a, button, input[type="button"], input[type="submit"]'));
+        const el = candidates.find((node) => {
+          if (!skjIsDisplayed(node)) return false;
+          const text = String(node.innerText || node.value || '').replace(/\s+/g, '').trim();
+          if (!text) return false;
+          if (excludePattern && excludePattern.test(text)) return false;
+          return pattern.test(text);
+        });
+        if (el) return skjHumanClick(el);
+      }
+      return false;
+    }
+
+    clickPopupConfirmButton(extra = [], popup = null) {
+      return (
+        this.clickPopupButton(extra, '#popok, .popok', popup) ||
+        this.clickPopupButton(
+          extra,
+          '.popBottom .confirm, .popBottom .bluebtn, .popBottom .jb_btn:not(.jb_btn_92_gray), .confirmBtn, a.confirm, button.confirm, .bluebtn',
+          popup
+        ) ||
+        this.clickPopupButtonByText(extra, /^(确定|确认|确认提交|提交|交卷|继续提交|好的)$/, /取消|返回|关闭|否/, popup)
+      );
+    }
+
+    clickPopupCancelButton(extra = [], popup = null) {
+      return (
+        this.clickPopupButton(extra, '#popno, .popno', popup) ||
+        this.clickPopupButton(extra, '.popBottom .cancel, .popBottom .jb_btn_92_gray, .graybtn', popup) ||
+        this.clickPopupButtonByText(extra, /^(取消|返回|关闭|暂不提交)$/, null, popup)
+      );
+    }
+
+    findCxSubmitButton(doc) {
+      if (!doc) return null;
+      try {
+        const primary = doc.querySelector('.btnSubmit.workBtnIndex, .btnSubmit');
+        if (primary && skjIsDisplayed(primary)) return primary;
+      } catch (e) {}
+      const fallbackSelectors = [
+        'a.Btn_blue_1',
+        '.ZY_sub .Btn_blue_1',
+        'a.completeBtn',
+        'a[onclick*="btnBlueSubmit"]',
+        'a[onclick*="submitWork"]',
+        'a[onclick*="submit"]',
+        '.workBtnBox .jb_btn'
+      ];
+      for (const selector of fallbackSelectors) {
+        try {
+          const list = Array.from(doc.querySelectorAll(selector));
+          const btn = list.find((node) => {
+            if (!skjIsDisplayed(node)) return false;
+            const text = String(node.innerText || node.value || '').replace(/\s+/g, '').trim();
+            return !/暂存|暂时保存|保存|返回|取消/.test(text);
+          });
+          if (btn) return btn;
+        } catch (e) {}
+      }
+      const scopes = [
+        doc.querySelector?.('.ZY_sub, .workBtnBox, .subNav, #ZyBottom, form'),
+        doc
+      ].filter(Boolean);
+      for (const scope of scopes) {
+        try {
+          const list = Array.from(scope.querySelectorAll('a, button, input[type="button"], input[type="submit"]'));
+          const btn = list.find((node) => {
+            if (!skjIsDisplayed(node)) return false;
+            const text = String(node.innerText || node.value || '').replace(/\s+/g, '').trim();
+            return /^(提交|提交作业|提交测验|交卷|完成并提交)$/.test(text);
+          });
+          if (btn) return btn;
+        } catch (e) {}
+      }
+      return null;
+    }
+
     /**
      * 章节测验暂存 / 提交
      * @returns 'saved'|'submitted'|'submitted_unverified'|'incomplete'|'nopass'|'error'
@@ -24961,11 +25175,13 @@
       const submit = !!options.submit;
       const allowDisabled = !!options.allowDisabled;
       const cancelled = typeof options.cancelled === 'function' ? options.cancelled : () => false;
+      const resolveDoc = typeof options.resolveDoc === 'function' ? () => options.resolveDoc() || doc : () => doc;
       const canSubmit = () => !cancelled() && (allowDisabled || getConfig().examEnabled) && getConfig().autoSubmit;
       try {
         if (cancelled()) return 'cancelled';
         // 1) 暂存答案
-        const saveBtn = doc.querySelector('.btnSave.workBtnIndex, .ZY_sub .btnSave, .btnSave');
+        let curDoc = resolveDoc();
+        const saveBtn = curDoc.querySelector('.btnSave.workBtnIndex, .ZY_sub .btnSave, .btnSave');
         if (saveBtn) {
           skjHumanClick(saveBtn);
           AppState.log('已暂存章节测验答案');
@@ -24976,13 +25192,22 @@
         if ((!allowDisabled && !getConfig().examEnabled) || !getConfig().autoSubmit) return 'cancelled';
 
         // 2) 提交：先等待平台同步答案，再重新查找当前提交按钮。
+        // 若暂存本身弹出了“保存成功”提示框，先关闭它，避免遮挡后续提交确认弹窗。
+        curDoc = resolveDoc();
+        const saveToast = this.findVisiblePopup([curDoc]);
+        if (saveToast) {
+          const toastText = this.readPopupContent([curDoc], saveToast);
+          if (/保存成功|暂存成功/.test(toastText) && !/确认提交|确定要提交|是否提交/.test(toastText)) {
+            this.clickPopupConfirmButton([curDoc], saveToast) || this.clickPopupCancelButton([curDoc], saveToast);
+          }
+        }
         // 超星可能在暂存/重绘时替换按钮，不能继续点击旧节点，否则确认弹窗不会出现。
         await skjSleep(500);
         if (!canSubmit()) return 'cancelled';
         const submitBtn = await skjWaitFor(
           () => {
-            const btn = doc.querySelector('.btnSubmit.workBtnIndex, .btnSubmit');
-            return btn && skjIsDisplayed(btn) ? btn : null;
+            curDoc = resolveDoc();
+            return this.findCxSubmitButton(curDoc);
           },
           { timeout: 3000, interval: 200, cancelled: () => !canSubmit() }
         );
@@ -24991,10 +25216,13 @@
           AppState.log('未找到当前测验提交按钮，已保留暂存结果', 'warn');
           return 'saved';
         }
+        try {
+          submitBtn.scrollIntoView({ block: 'center' });
+        } catch (e) {}
         if (!skjHumanClick(submitBtn)) return 'error';
 
         // 3) 结果弹窗判定（对齐参考扩展：未做完 / 未达到及格线 自动取消）
-        const popup = await skjWaitFor(() => this.findVisiblePopup([doc]), {
+        const popup = await skjWaitFor(() => this.findVisiblePopup([resolveDoc()]), {
           timeout: 8000,
           interval: 250,
           cancelled: () => !canSubmit()
@@ -25003,35 +25231,37 @@
         if (popup) {
           // 给平台弹窗事件绑定/重绘留出时间；等待后重新校验开关、弹窗及提示内容。
           await skjSleep(300);
+          curDoc = resolveDoc();
           if (!canSubmit() || popup.isConnected === false || !skjIsDeepVisible(popup) ||
-              this.findVisiblePopup([doc]) !== popup) return 'cancelled';
-          const content = this.readPopupContent([doc], popup);
+              this.findVisiblePopup([curDoc]) !== popup) return 'cancelled';
+          const content = this.readPopupContent([curDoc], popup);
           if (/未做完|未完成|未作答|漏答/.test(content)) {
-            this.clickPopupButton([doc], '#popno, .popno', popup);
+            this.clickPopupCancelButton([curDoc], popup);
             AppState.log('平台提示仍有未作答题目，已取消提交（答案已暂存）', 'warn');
             return 'incomplete';
           }
           if (content.includes('未达到及格线')) {
-            this.clickPopupButton([doc], '#popno, .popno', popup);
+            this.clickPopupCancelButton([curDoc], popup);
             AppState.log('平台提示未达到及格线，已取消提交（答案已暂存）', 'warn');
             return 'nopass';
           }
           if (!canSubmit()) return 'cancelled';
-          if (!this.clickPopupButton([doc], '#popok, .popok', popup)) return 'error';
+          if (!this.clickPopupConfirmButton([curDoc], popup)) return 'error';
           AppState.log('已自动确认提交章节测验');
 
           // 3.1 workPop() 会复用同一遮罩；标题栏存在不代表出现了新提示。
           // 等待原弹窗关闭后重开、正文变化或新弹窗，不能立即重复确认旧弹窗。
           let previousClosed = false;
           const followup = await skjWaitFor(() => {
-            if (CxDom.isWorkResultView(doc) ||
-                ['complete', 'pendingReview', 'teacherIncomplete'].includes(CxDom.workStatus(doc))) {
+            const liveDoc = resolveDoc();
+            if (CxDom.isWorkResultView(liveDoc) ||
+                ['complete', 'pendingReview', 'teacherIncomplete'].includes(CxDom.workStatus(liveDoc))) {
               return { finished: true };
             }
             if (!skjIsDeepVisible(popup)) previousClosed = true;
-            const next = this.findFocusPopup([doc]) || this.findVisiblePopup([doc]);
+            const next = this.findFocusPopup([liveDoc]) || this.findVisiblePopup([liveDoc]);
             if (!next) previousClosed = true;
-            if (next && (next !== popup || previousClosed || this.readPopupContent([doc], next) !== content)) {
+            if (next && (next !== popup || previousClosed || this.readPopupContent([liveDoc], next) !== content)) {
               return { popup: next };
             }
             return null;
@@ -25044,21 +25274,22 @@
           const focusPopup = followup?.popup;
           if (focusPopup) {
             await skjSleep(300);
+            curDoc = resolveDoc();
             if (!canSubmit() || focusPopup.isConnected === false || !skjIsDeepVisible(focusPopup) ||
-                (this.findFocusPopup([doc]) || this.findVisiblePopup([doc])) !== focusPopup) return 'cancelled';
-            const focusText = this.readPopupContent([doc], focusPopup);
+                (this.findFocusPopup([curDoc]) || this.findVisiblePopup([curDoc])) !== focusPopup) return 'cancelled';
+            const focusText = this.readPopupContent([curDoc], focusPopup);
             if (/未做完|未完成|未作答|漏答/.test(focusText)) {
-              this.clickPopupButton([doc], '#popno, .popno', focusPopup);
+              this.clickPopupCancelButton([curDoc], focusPopup);
               AppState.log('平台后续提示仍有未作答题目，已取消提交', 'warn');
               return 'incomplete';
             }
             if (focusText.includes('未达到及格线')) {
-              this.clickPopupButton([doc], '#popno, .popno', focusPopup);
+              this.clickPopupCancelButton([curDoc], focusPopup);
               AppState.log('平台提示未达到及格线，已取消提交（答案已暂存）', 'warn');
               return 'nopass';
             }
             if (!canSubmit()) return 'cancelled';
-            if (!this.clickPopupButton([doc], '#popok, .popok', focusPopup)) return 'error';
+            if (!this.clickPopupConfirmButton([curDoc], focusPopup)) return 'error';
           }
         } else {
           AppState.log('未检测到提交确认弹窗（可能已直接提交）', 'warn');
@@ -25066,9 +25297,13 @@
 
         // 4) 校验结果视图
         const verified = await skjWaitFor(
-          () =>
-            CxDom.isWorkResultView(doc) ||
-            ['complete', 'pendingReview', 'teacherIncomplete'].includes(CxDom.workStatus(doc)),
+          () => {
+            const liveDoc = resolveDoc();
+            return (
+              CxDom.isWorkResultView(liveDoc) ||
+              ['complete', 'pendingReview', 'teacherIncomplete'].includes(CxDom.workStatus(liveDoc))
+            );
+          },
           { timeout: 12000, interval: 500, cancelled }
         );
         if (cancelled()) return 'cancelled';
@@ -25218,16 +25453,16 @@
             this.findVisiblePopup() !== popup) return;
         const content = this.readPopupContent([], popup);
         if (/未做完|未完成|未作答|漏答/.test(content)) {
-          this.clickPopupButton([], '#popno, .popno', popup);
+          this.clickPopupCancelButton([], popup);
           AppState.log('平台提示仍有未作答题目，已取消提交（答案已暂存）', 'warn');
           return;
         }
         if (content.includes('未达到及格线')) {
-          this.clickPopupButton([], '#popno, .popno', popup);
+          this.clickPopupCancelButton([], popup);
           AppState.log('平台提示未达到及格线，已取消提交（答案已暂存）', 'warn');
           return;
         }
-        if (canSubmit() && this.clickPopupButton([], '#popok, .popBottom .confirm, .popok', popup)) {
+        if (canSubmit() && this.clickPopupConfirmButton([], popup)) {
           AppState.log('已自动确认提交作业/考试');
         }
       } catch (e) {

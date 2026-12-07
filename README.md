@@ -1,6 +1,27 @@
-# 刷课酱 - 网课视频助手 & AI 解题助手（油猴脚本）
+# 刷课 Plus (`shuake-plus`) - 网课视频 & AI 自动答题助手（油猴脚本）
 
-本项目是将 Edge 官方商店扩展 **大学搜题酱插件**（Extension ID: `abkclgdmdkokpdkbpdkoiiemhcaafbkg`）下载并逆向反编译，彻底剔除所有冗余追踪、推广、扫码登录以及 VIP 限制后，重新重构并移植而成的**油猴（Tampermonkey / ScriptCat）脚本**。
+> 🙏 **开源致谢与原作者声明**  
+> 本项目基于 **[jellyfish-p](https://github.com/jellyfish-p)** 开源的 **[shuakejiang（刷课酱）](https://github.com/jellyfish-p/shuakejiang)**（MIT 协议）进行二次修复与维护，保留原项目的全部核心架构与开源精神，特此向原作者致谢！
+
+## 🔧 本分支（v2.2.7）主要修复的问题
+
+针对实测中「超星学习通看完视频进入章节测验后，选完答案不点提交、直接点下一节并触发未完成弹窗死循环」的问题，做了以下 4 项修复：
+
+1. **修复新版学习通选项选中状态误判导致跳过提交**：
+   - 新版学习通（`mooc2` 蓝圈样式）选中态 `.check_answer` 挂在子节点 `.num_option` 上，原检测逻辑误判为答题失败从而跳过自动提交；现已完整兼容 `.num_option.check_answer` / `.check_answer_dx` / `.is-checked` 等状态标记。
+2. **增强章节测验「提交」按钮与「确认提交」弹窗识别**：
+   - 扩充提交按钮匹配（兼容 `.btnSubmit`、`a.Btn_blue_1`、`onclick*="btnBlueSubmit"` 及「提交/提交作业/交卷」文字兜底）。
+   - 修复弹窗查找只取首个节点导致被隐藏 `.popDiv` 遮蔽的问题，改为遍历全部匹配弹窗并兼容 `#submitTest` / `.popDiv` / `.maskDiv` 等新版确认框；同时自动处理「暂时保存」后可能弹出的「保存成功」提示框，并在 iframe 重载后重新获取最新文档。
+3. **修复「任务点未完成」提示弹窗误点「返回」的问题**：
+   - 修正 `handleJobFinishTip` 选择器，严格排除「返回 / 取消 / 知道了」类按钮，仅点击明确的「下一节 / 确定」确认按钮。
+4. **增加防死循环保护与手动提交后自动恢复**：
+   - 若章节测验尚未提交成功或连续 2 次点击「下一节」均未离开当前章节，自动暂停跳转并给出原因提示，避免弹回视频页无限循环；手动提交测验后脚本会自动检测到完成状态并继续下一章。
+
+---
+
+### 原项目简介
+
+原项目是将 Edge 官方商店扩展 **大学搜题酱插件**（Extension ID: `abkclgdmdkokpdkbpdkoiiemhcaafbkg`）重构并移植而成的**油猴（Tampermonkey / ScriptCat）脚本**，去除了冗余追踪、推广、扫码登录与 VIP 限制，改用用户自定义的 OpenAI 兼容大模型接口。
 
 ---
 
@@ -65,8 +86,8 @@
 ### 方式一：GitHub 一键在线安装（推荐，支持全自动更新）
 安装好浏览器扩展 **Tampermonkey（篡改猴）** 或 **ScriptCat（脚本猫）** 之后，直接点击下方安装链接即可：
 
-- **[👉 点击一键在线安装（GitHub Raw 官方直链）](https://raw.githubusercontent.com/jellyfish-p/shuakejiang/main/shuakejiang.user.js)**
-- **[👉 点击一键在线安装（国内 CDN 镜像加速直链）](https://cdn.jsdelivr.net/gh/jellyfish-p/shuakejiang@main/shuakejiang.user.js)**
+- **[👉 点击一键在线安装（GitHub Raw 官方直链）](https://raw.githubusercontent.com/Fengyi-cy/shuake-plus/main/shuakejiang.user.js)**
+- **[👉 点击一键在线安装（国内 CDN 镜像加速直链）](https://cdn.jsdelivr.net/gh/Fengyi-cy/shuake-plus@main/shuakejiang.user.js)**
 
 > 点击链接后，浏览器会直接拉起 Tampermonkey / ScriptCat 的安装页面，点击“安装”即可完成。  
 > 以后当该 GitHub 仓库有版本升级时，您的脚本管理器会在后台**自动检测并静默拉取最新版**！

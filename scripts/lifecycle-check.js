@@ -181,6 +181,66 @@ test('video completion keeps work task bound after frame reorder', async () => {
   assert.equal(solvedDoc, workDoc, 'work task must resolve its own frame rather than stale index');
 });
 
+test('jobFinishTip never clicks 返回 and chooses 下一节 instead', () => {
+  const r = runtime(), s = study(r);
+  const tip = r.node('当前章节还有任务点未完成，确定要进入下一节吗？');
+  const backBtn = r.node('返回');
+  const nextBtn = r.node('下一节');
+  for (const n of [tip, backBtn, nextBtn]) n.ownerDocument = r.document;
+  tip.select('.popBottom a, .popBottom button, a, button', [backBtn, nextBtn]);
+  assert.equal(s.runner.findJobFinishConfirmButton(tip), nextBtn, 'must skip 返回 and pick 下一节');
+
+  // 闯关模式仅保留“返回”按钮时，不得误点返回
+  tip.select('.popBottom a, .popBottom button, a, button', [backBtn]);
+  assert.equal(s.runner.findJobFinishConfirmButton(tip), null, 'must return null when only 返回 exists');
+});
+
+test('repeated failed next clicks pause instead of looping and resume once work is submitted', async () => {
+  const r = runtime(), s = study(r);
+  const workSrc = 'https://mooc1.chaoxing.com/ananas/modules/work/index.html?work=9';
+  const workFrame = r.node();
+  workFrame.ownerDocument = s.studyDoc;
+  workFrame.attrs.src = workSrc;
+  const workOuter = r.doc(workSrc);
+  const workDoc = r.doc('https://mooc1.chaoxing.com/mooc-ans/work/content');
+  const statusNode = r.node('答题中');
+  workDoc.select('.testTit_status, .ceyan_status', statusNode);
+  const contentFrame = r.node();
+  contentFrame.ownerDocument = workOuter;
+  contentFrame.contentDocument = workDoc;
+  workOuter.select('#frame_content', contentFrame);
+  workFrame.contentDocument = workOuter;
+  s.studyDoc.select('iframe', [workFrame]).select('iframe, frame', [workFrame]);
+
+  const nextBtn = r.node('下一节');
+  nextBtn.ownerDocument = r.document;
+  r.document.select('#prevNextFocusNext', nextBtn);
+
+  s.runner.routeKey = r.CxDom.routeInfo().key;
+  s.runner.queue = [{ id: 'work-9', type: 'work', iframeIndex: 0, src: workSrc }];
+  s.runner.index = 1;
+
+  for (let i = 0; i < 4; i++) {
+    s.runner.jumpLock = 0;
+    s.runner.drainedAt = 0;
+    const p = s.runner.tick(r.getConfig());
+    await r.advance(2000);
+    await p;
+  }
+  assert.equal(nextBtn.clicks, 2, 'must pause after 2 unsuccessful next-chapter attempts instead of looping forever');
+  assert.equal(s.runner.blockedNextRouteKey, s.runner.routeKey);
+
+  // 模拟用户手动提交测验后，状态变为“已提交”，自动恢复跳转
+  statusNode.innerText = '已提交';
+  s.runner.jumpLock = 0;
+  s.runner.drainedAt = 0;
+  const resumePromise = s.runner.tick(r.getConfig());
+  await r.advance(2000);
+  await resumePromise;
+  assert.equal(s.runner.blockedNextRouteKey, '', 'manual submission should clear pause block');
+  assert.equal(nextBtn.clicks, 3, 'should automatically click next chapter after manual submission');
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {

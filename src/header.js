@@ -1,14 +1,14 @@
 // ==UserScript==
-// @name         刷课酱 - 网课视频助手 & AI 解题助手
-// @namespace    https://github.com/jellyfish-p/shuakejiang
-// @version      2.2.6
-// @description  刷课酱 - 超星学习通、智慧树等网课助手：支持视频自动播放、自动连播、倍速播放、静音、防暂停；按当前页面任务点队列依次推进，视频结束后继续处理章节测验，不回头跳转旧章节，全部完成后自动停止；解题助手全面升级为 OpenAI 兼容接口，支持自定义 API Key、Base URL 与模型名称（如 DeepSeek、GPT-4o 等），实现高精度题目识别与全自动答题！
-// @author       jellyfish-p
+// @name         刷课 Plus - 网课视频 & AI 自动答题助手
+// @namespace    https://github.com/Fengyi-cy/shuake-plus
+// @version      2.2.7
+// @description  基于 jellyfish-p/shuakejiang 二次修复：修复超星新版章节测验选项校验误判、提交按钮/确认弹窗匹配不全、未完成提示误点返回及死循环问题；支持自定义 OpenAI/DeepSeek/本地模型接口。
+// @author       jellyfish-p, Fengyi-cy
 // @license      MIT
-// @homepageURL  https://github.com/jellyfish-p/shuakejiang
-// @supportURL   https://github.com/jellyfish-p/shuakejiang/issues
-// @updateURL    https://raw.githubusercontent.com/jellyfish-p/shuakejiang/main/shuakejiang.user.js
-// @downloadURL  https://raw.githubusercontent.com/jellyfish-p/shuakejiang/main/shuakejiang.user.js
+// @homepageURL  https://github.com/Fengyi-cy/shuake-plus
+// @supportURL   https://github.com/Fengyi-cy/shuake-plus/issues
+// @updateURL    https://raw.githubusercontent.com/Fengyi-cy/shuake-plus/main/shuakejiang.user.js
+// @downloadURL  https://raw.githubusercontent.com/Fengyi-cy/shuake-plus/main/shuakejiang.user.js
 // @match        *://*.chaoxing.com/*
 // @match        *://*.xuexitong.com/*
 // @match        *://*.zhihuishu.com/*

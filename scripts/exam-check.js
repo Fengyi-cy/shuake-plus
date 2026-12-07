@@ -667,6 +667,29 @@ test('captured focus header is ignored when its enclosing overlay is hidden', ()
   assert.ok(ea.findVisiblePopup([d]) === null, 'hidden parent must not be returned as a visible popup');
 });
 
+test('chapter fallback submit button and popDiv confirm dialog complete submission', async () => {
+  const r = runtime(), d = r.doc(), ea = new r.ExamAssistant();
+  const submit = r.node('提交');
+  const popup = r.node('确认提交本次测验？');
+  const cancelBtn = r.node('取消');
+  const okBtn = r.node('确认提交');
+  for (const n of [submit, popup, cancelBtn, okBtn]) n.ownerDocument = d;
+  d.select('a.Btn_blue_1', [submit]);
+  submit.addEventListener('click', () => {
+    popup.select('a, button, input[type="button"], input[type="submit"]', [cancelBtn, okBtn]);
+    d.select('.popDiv', popup);
+  });
+  okBtn.addEventListener('click', () => {
+    d.select('.popDiv', null).select('.testTit_status, .ceyan_status', r.node('已提交'));
+  });
+  const pending = ea.saveCxWork(d, { submit: true });
+  await r.advance(30000);
+  assert.equal(await pending, 'submitted');
+  assert.equal(submit.clicks, 1, 'fallback submit button should be clicked');
+  assert.equal(okBtn.clicks, 1, 'fallback confirm button should be clicked');
+  assert.equal(cancelBtn.clicks, 0, 'cancel button must not be clicked');
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {

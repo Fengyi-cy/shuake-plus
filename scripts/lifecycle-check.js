@@ -241,6 +241,47 @@ test('repeated failed next clicks pause instead of looping and resume once work 
   assert.equal(nextBtn.clicks, 3, 'should automatically click next chapter after manual submission');
 });
 
+test('execWork retries transient failure in serial skipAnswered mode before pausing', async () => {
+  const r = runtime(), s = study(r);
+  const workSrc = 'https://mooc1.chaoxing.com/ananas/modules/work/index.html?work=11';
+  const workFrame = r.node();
+  workFrame.ownerDocument = s.studyDoc;
+  workFrame.attrs.src = workSrc;
+  const workOuter = r.doc(workSrc);
+  const workDoc = r.doc('https://mooc1.chaoxing.com/mooc-ans/work/content');
+  const statusNode = r.node('答题中');
+  workDoc.select('.testTit_status, .ceyan_status', statusNode).select('#ZyBottom .singleQuesId', [r.node()]);
+  const contentFrame = r.node();
+  contentFrame.ownerDocument = workOuter;
+  contentFrame.contentDocument = workDoc;
+  workOuter.select('#frame_content', contentFrame);
+  workFrame.contentDocument = workOuter;
+  s.studyDoc.select('iframe', [workFrame]).select('iframe, frame', [workFrame]);
+  r.setConfig({ openaiApiKey: 'test-only', autoSubmit: true, cxApiConcurrency: 3, cxBatchSize: 4 });
+
+  s.runner.routeKey = r.CxDom.routeInfo().key;
+  s.runner.queue = [{ id: 'work-11', type: 'work', iframeIndex: 0, src: workSrc }];
+  const calls = [];
+  s.va.examAssist = {
+    solveCxWorkDoc: async (_doc, cfg, opts) => {
+      calls.push({ concurrency: cfg.cxApiConcurrency, batchSize: cfg.cxBatchSize, skipAnswered: !!opts.skipAnswered });
+      if (calls.length === 1) return { status: 'done', reason: 'partial_saved(1题未完成)', submitSafe: false };
+      statusNode.innerText = '已提交';
+      return { status: 'done', reason: 'submitted', submitSafe: true };
+    }
+  };
+
+  const pending = s.runner.execWork(s.runner.queue[0], r.getConfig());
+  await r.advance(10000);
+  assert.equal(await pending, 'done');
+  assert.equal(calls.length, 2, 'should retry once after transient partial_saved failure');
+  assert.equal(calls[0].skipAnswered, false);
+  assert.equal(calls[1].skipAnswered, true, 'retry must skip already-answered questions');
+  assert.equal(calls[1].concurrency, 1, 'retry must drop to serial concurrency');
+  assert.equal(calls[1].batchSize, 2, 'retry must shrink batch size');
+  assert.equal(s.runner.blockedNextRouteKey, '', 'successful retry must not block next chapter');
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {

@@ -532,23 +532,62 @@ class CxCourseRunner {
       return 'done';
     }
 
-    AppState.log('检测到章节测验任务点，启动 AI 自动答题...');
-    const res = await this.va.examAssist.solveCxWorkDoc(doc, config, {
-      cancelled: () => this.epoch !== epoch || !getConfig().examEnabled,
-      resolveDoc: () => {
-        const fr = CxDom.taskIframeOf(CxDom.studyDoc(), task);
-        return (fr ? CxDom.workDoc(fr) : null) || doc;
+    const resolveWorkDoc = () => {
+      const fr = CxDom.taskIframeOf(CxDom.studyDoc(), task);
+      return (fr ? CxDom.workDoc(fr) : null) || doc;
+    };
+    const retryDelays = [5000, 12000];
+    let res = null;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      const liveDoc = resolveWorkDoc();
+      const liveStatus = CxDom.workStatus(liveDoc);
+      if (liveStatus === 'complete' || liveStatus === 'pendingReview' || liveStatus === 'teacherIncomplete') {
+        AppState.log(`当前章节测验状态（${liveStatus}），无需继续作答`);
+        return 'done';
       }
-    });
-    if (this.epoch !== epoch || res.status === 'paused') return 'paused';
-    AppState.log(
-      `章节测验处理完成：${res.reason || res.status}`,
-      res.submitSafe === false ? 'warn' : 'info'
-    );
-    if (res.submitSafe === false && this.hasPendingWorkTask()) {
+      const liveCfg = getConfig();
+      const attemptConfig = attempt === 0
+        ? (config || liveCfg)
+        : {
+            ...liveCfg,
+            cxApiConcurrency: 1,
+            cxBatchSize: attempt === 1 ? Math.min(getCxRequestSettings(liveCfg).batchSize, 2) : 1
+          };
+      if (attempt === 0) {
+        AppState.log('检测到章节测验任务点，启动 AI 自动答题...');
+      } else {
+        AppState.log(
+          `启动第 ${attempt + 1}/${retryDelays.length + 1} 次章节测验补答重试（串行降速模式）...`,
+          'warn'
+        );
+      }
+      res = await this.va.examAssist.solveCxWorkDoc(liveDoc, attemptConfig, {
+        cancelled: () => this.epoch !== epoch || !getConfig().examEnabled,
+        resolveDoc: resolveWorkDoc,
+        skipAnswered: attempt > 0
+      });
+      if (this.epoch !== epoch || res.status === 'paused') return 'paused';
+      AppState.log(
+        `章节测验处理完成：${res.reason || res.status}`,
+        res.submitSafe === false ? 'warn' : 'info'
+      );
+      if (res.submitSafe !== false || !this.hasPendingWorkTask()) return 'done';
+      // 明确因未达及格线/关闭自动提交而未提交的，不再重试
+      if (!getConfig().autoSubmit || res.reason === 'nopass') break;
+      if (attempt < retryDelays.length) {
+        const waitMs = retryDelays[attempt];
+        AppState.log(
+          `章节测验未完成提交（${res.reason || res.status}），${waitMs / 1000} 秒后自动重试...`,
+          'warn'
+        );
+        await skjSleep(waitMs);
+        if (this.epoch !== epoch || !getConfig().examEnabled) return 'paused';
+      }
+    }
+    if (res && res.submitSafe === false && this.hasPendingWorkTask()) {
       this.blockedNextRouteKey = this.routeKey;
       AppState.log(
-        `当前章节测验尚未提交（${res.reason || res.status}），已暂停自动跳转【下一节】避免循环；提交后将自动继续`,
+        `章节测验连续 ${retryDelays.length + 1} 次尝试后仍未提交（${res.reason || res.status}），已暂停自动跳转【下一节】；手动提交后将自动继续`,
         'warn'
       );
       return 'paused';

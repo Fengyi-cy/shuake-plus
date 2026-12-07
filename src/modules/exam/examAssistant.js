@@ -113,19 +113,30 @@ class ExamAssistant {
       return { status: 'done', reason: 'no_question', submitSafe: false };
     }
 
-    AppState.log(`检测到章节测验，共 ${questions.length} 道题，开始 AI 作答...`);
-    const stopped = () => cancelled() || (respectEnabled && !getConfig().examEnabled);
-    const { ok, failed, aborted } = await this.solveQuestionBatches(questions, config, {
-      label: '章节测验', stopped, fontProtection: true,
-      extract: (qEl, readText) => {
-        const type = this.getCxQuestionType(qEl, readText);
-        return { type, ...this.extractCxQuestion(qEl, type, readText) };
-      },
-      fill: (qEl, question, answer) => this.fillCxQuestion(qEl, question.type, answer, question.optEls, question.options)
-    });
-    if (aborted) return { status: 'paused', reason: 'cancelled', submitSafe: false };
+    const targetQuestions = options.skipAnswered
+      ? questions.filter((qEl) => !this.isCxQuestionAnswered(qEl))
+      : questions;
+    if (options.skipAnswered && targetQuestions.length < questions.length) {
+      AppState.log(`跳过已作答的 ${questions.length - targetQuestions.length} 道题，仅补答剩余 ${targetQuestions.length} 道题...`);
+    }
 
-    AppState.log(`章节测验作答完成：成功 ${ok} 题${failed ? `，失败 ${failed} 题` : ''}`);
+    let ok = 0, failed = 0, aborted = false;
+    if (targetQuestions.length) {
+      AppState.log(`检测到章节测验，共 ${targetQuestions.length} 道题待作答，开始 AI 作答...`);
+      const stopped = () => cancelled() || (respectEnabled && !getConfig().examEnabled);
+      ({ ok, failed, aborted } = await this.solveQuestionBatches(targetQuestions, config, {
+        label: '章节测验', stopped, fontProtection: true,
+        extract: (qEl, readText) => {
+          const type = this.getCxQuestionType(qEl, readText);
+          return { type, ...this.extractCxQuestion(qEl, type, readText) };
+        },
+        fill: (qEl, question, answer) => this.fillCxQuestion(qEl, question.type, answer, question.optEls, question.options)
+      }));
+      if (aborted) return { status: 'paused', reason: 'cancelled', submitSafe: false };
+      AppState.log(`章节测验作答完成：成功 ${ok} 题${failed ? `，失败 ${failed} 题` : ''}`);
+    } else {
+      AppState.log('检测到全部题目均已作答，直接进入提交环节...');
+    }
     if (cancelled() || (respectEnabled && !getConfig().examEnabled)) {
       return { status: 'paused', reason: 'cancelled', submitSafe: false };
     }
@@ -250,6 +261,18 @@ class ExamAssistant {
       }
     }
     return { ok, failed, aborted: stopped() };
+  }
+
+  /** 判断章节测验某题是否已有作答内容（用于失败重试时仅补答未做题目） */
+  isCxQuestionAnswered(qEl) {
+    if (!qEl) return false;
+    try {
+      const optEls = Array.from(qEl.querySelectorAll('.before-after, .before-after-checkbox'));
+      if (optEls.length) return optEls.some((el) => skjChoiceSelected(el));
+      const inputs = Array.from(qEl.querySelectorAll('textarea, input[type="text"]'));
+      if (inputs.length) return inputs.every((el) => String(el.value || '').trim().length > 0);
+    } catch (e) {}
+    return false;
   }
 
   /** 识别章节测验题目类型 */

@@ -690,6 +690,27 @@ test('chapter fallback submit button and popDiv confirm dialog complete submissi
   assert.equal(cancelBtn.clicks, 0, 'cancel button must not be clicked');
 });
 
+test('skipAnswered only requests unanswered questions and submits once filled', async () => {
+  const r = runtime(), s = chapter(r, 3), ui = submission(r, s.d), ea = new r.ExamAssistant();
+  r.setConfig({ autoSubmit: true });
+  // 模拟第 1、2 题上次已经答完，仅剩第 3 题未作答
+  s.choices[0][1].input.checked = true;
+  s.choices[1][1].input.checked = true;
+  const requests = mockBatchAPI(r, (body) => {
+    const ids = [...body.messages[1].content.matchAll(/"id":"(q\d+)"/g)].map((m) => m[1]);
+    return { answers: ids.map((id) => ({ id, answer: ['B'] })) };
+  });
+  const pending = ea.runCxWorkDoc(s.d, r.getConfig(), { skipAnswered: true });
+  await r.advance(30000);
+  const res = await pending;
+  assert.equal(res.reason, 'submitted');
+  assert.equal(requests.length, 1);
+  assert.match(requests[0].messages[1].content, /"id":"q1"/);
+  assert.doesNotMatch(requests[0].messages[1].content, /"id":"q2"/, 'already-answered questions must not be re-queried');
+  assert.equal(s.choices[2][1].input.checked, true);
+  assert.equal(ui.submit.clicks, 1);
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {

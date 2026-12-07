@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         刷课 Plus - 网课视频 & AI 自动答题助手
 // @namespace    https://github.com/Fengyi-cy/shuake-plus
-// @version      2.2.7
+// @version      2.2.8
 // @description  基于 jellyfish-p/shuakejiang 二次修复：修复超星新版章节测验选项校验误判、提交按钮/确认弹窗匹配不全、未完成提示误点返回及死循环问题；支持自定义 OpenAI/DeepSeek/本地模型接口。
 // @author       jellyfish-p, Fengyi-cy
 // @license      MIT
@@ -23300,23 +23300,62 @@
         return 'done';
       }
 
-      AppState.log('检测到章节测验任务点，启动 AI 自动答题...');
-      const res = await this.va.examAssist.solveCxWorkDoc(doc, config, {
-        cancelled: () => this.epoch !== epoch || !getConfig().examEnabled,
-        resolveDoc: () => {
-          const fr = CxDom.taskIframeOf(CxDom.studyDoc(), task);
-          return (fr ? CxDom.workDoc(fr) : null) || doc;
+      const resolveWorkDoc = () => {
+        const fr = CxDom.taskIframeOf(CxDom.studyDoc(), task);
+        return (fr ? CxDom.workDoc(fr) : null) || doc;
+      };
+      const retryDelays = [5000, 12000];
+      let res = null;
+      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        const liveDoc = resolveWorkDoc();
+        const liveStatus = CxDom.workStatus(liveDoc);
+        if (liveStatus === 'complete' || liveStatus === 'pendingReview' || liveStatus === 'teacherIncomplete') {
+          AppState.log(`当前章节测验状态（${liveStatus}），无需继续作答`);
+          return 'done';
         }
-      });
-      if (this.epoch !== epoch || res.status === 'paused') return 'paused';
-      AppState.log(
-        `章节测验处理完成：${res.reason || res.status}`,
-        res.submitSafe === false ? 'warn' : 'info'
-      );
-      if (res.submitSafe === false && this.hasPendingWorkTask()) {
+        const liveCfg = getConfig();
+        const attemptConfig = attempt === 0
+          ? (config || liveCfg)
+          : {
+              ...liveCfg,
+              cxApiConcurrency: 1,
+              cxBatchSize: attempt === 1 ? Math.min(getCxRequestSettings(liveCfg).batchSize, 2) : 1
+            };
+        if (attempt === 0) {
+          AppState.log('检测到章节测验任务点，启动 AI 自动答题...');
+        } else {
+          AppState.log(
+            `启动第 ${attempt + 1}/${retryDelays.length + 1} 次章节测验补答重试（串行降速模式）...`,
+            'warn'
+          );
+        }
+        res = await this.va.examAssist.solveCxWorkDoc(liveDoc, attemptConfig, {
+          cancelled: () => this.epoch !== epoch || !getConfig().examEnabled,
+          resolveDoc: resolveWorkDoc,
+          skipAnswered: attempt > 0
+        });
+        if (this.epoch !== epoch || res.status === 'paused') return 'paused';
+        AppState.log(
+          `章节测验处理完成：${res.reason || res.status}`,
+          res.submitSafe === false ? 'warn' : 'info'
+        );
+        if (res.submitSafe !== false || !this.hasPendingWorkTask()) return 'done';
+        // 明确因未达及格线/关闭自动提交而未提交的，不再重试
+        if (!getConfig().autoSubmit || res.reason === 'nopass') break;
+        if (attempt < retryDelays.length) {
+          const waitMs = retryDelays[attempt];
+          AppState.log(
+            `章节测验未完成提交（${res.reason || res.status}），${waitMs / 1000} 秒后自动重试...`,
+            'warn'
+          );
+          await skjSleep(waitMs);
+          if (this.epoch !== epoch || !getConfig().examEnabled) return 'paused';
+        }
+      }
+      if (res && res.submitSafe === false && this.hasPendingWorkTask()) {
         this.blockedNextRouteKey = this.routeKey;
         AppState.log(
-          `当前章节测验尚未提交（${res.reason || res.status}），已暂停自动跳转【下一节】避免循环；提交后将自动继续`,
+          `章节测验连续 ${retryDelays.length + 1} 次尝试后仍未提交（${res.reason || res.status}），已暂停自动跳转【下一节】；手动提交后将自动继续`,
           'warn'
         );
         return 'paused';
@@ -24724,19 +24763,30 @@
         return { status: 'done', reason: 'no_question', submitSafe: false };
       }
 
-      AppState.log(`检测到章节测验，共 ${questions.length} 道题，开始 AI 作答...`);
-      const stopped = () => cancelled() || (respectEnabled && !getConfig().examEnabled);
-      const { ok, failed, aborted } = await this.solveQuestionBatches(questions, config, {
-        label: '章节测验', stopped, fontProtection: true,
-        extract: (qEl, readText) => {
-          const type = this.getCxQuestionType(qEl, readText);
-          return { type, ...this.extractCxQuestion(qEl, type, readText) };
-        },
-        fill: (qEl, question, answer) => this.fillCxQuestion(qEl, question.type, answer, question.optEls, question.options)
-      });
-      if (aborted) return { status: 'paused', reason: 'cancelled', submitSafe: false };
+      const targetQuestions = options.skipAnswered
+        ? questions.filter((qEl) => !this.isCxQuestionAnswered(qEl))
+        : questions;
+      if (options.skipAnswered && targetQuestions.length < questions.length) {
+        AppState.log(`跳过已作答的 ${questions.length - targetQuestions.length} 道题，仅补答剩余 ${targetQuestions.length} 道题...`);
+      }
 
-      AppState.log(`章节测验作答完成：成功 ${ok} 题${failed ? `，失败 ${failed} 题` : ''}`);
+      let ok = 0, failed = 0, aborted = false;
+      if (targetQuestions.length) {
+        AppState.log(`检测到章节测验，共 ${targetQuestions.length} 道题待作答，开始 AI 作答...`);
+        const stopped = () => cancelled() || (respectEnabled && !getConfig().examEnabled);
+        ({ ok, failed, aborted } = await this.solveQuestionBatches(targetQuestions, config, {
+          label: '章节测验', stopped, fontProtection: true,
+          extract: (qEl, readText) => {
+            const type = this.getCxQuestionType(qEl, readText);
+            return { type, ...this.extractCxQuestion(qEl, type, readText) };
+          },
+          fill: (qEl, question, answer) => this.fillCxQuestion(qEl, question.type, answer, question.optEls, question.options)
+        }));
+        if (aborted) return { status: 'paused', reason: 'cancelled', submitSafe: false };
+        AppState.log(`章节测验作答完成：成功 ${ok} 题${failed ? `，失败 ${failed} 题` : ''}`);
+      } else {
+        AppState.log('检测到全部题目均已作答，直接进入提交环节...');
+      }
       if (cancelled() || (respectEnabled && !getConfig().examEnabled)) {
         return { status: 'paused', reason: 'cancelled', submitSafe: false };
       }
@@ -24861,6 +24911,18 @@
         }
       }
       return { ok, failed, aborted: stopped() };
+    }
+
+    /** 判断章节测验某题是否已有作答内容（用于失败重试时仅补答未做题目） */
+    isCxQuestionAnswered(qEl) {
+      if (!qEl) return false;
+      try {
+        const optEls = Array.from(qEl.querySelectorAll('.before-after, .before-after-checkbox'));
+        if (optEls.length) return optEls.some((el) => skjChoiceSelected(el));
+        const inputs = Array.from(qEl.querySelectorAll('textarea, input[type="text"]'));
+        if (inputs.length) return inputs.every((el) => String(el.value || '').trim().length > 0);
+      } catch (e) {}
+      return false;
     }
 
     /** 识别章节测验题目类型 */

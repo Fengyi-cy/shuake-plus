@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         刷课 Plus - 网课视频 & AI 自动答题助手
 // @namespace    https://github.com/Fengyi-cy/shuake-plus
-// @version      2.2.8
+// @version      2.2.9
 // @description  基于 jellyfish-p/shuakejiang 二次修复：修复超星新版章节测验选项校验误判、提交按钮/确认弹窗匹配不全、未完成提示误点返回及死循环问题；支持自定义 OpenAI/DeepSeek/本地模型接口。
 // @author       jellyfish-p, Fengyi-cy
 // @license      MIT

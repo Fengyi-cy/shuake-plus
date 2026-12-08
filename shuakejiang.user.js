@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         刷课 Plus - 网课视频 & AI 自动答题助手
 // @namespace    https://github.com/Fengyi-cy/shuake-plus
-// @version      2.2.8
+// @version      2.2.9
 // @description  基于 jellyfish-p/shuakejiang 二次修复：修复超星新版章节测验选项校验误判、提交按钮/确认弹窗匹配不全、未完成提示误点返回及死循环问题；支持自定义 OpenAI/DeepSeek/本地模型接口。
 // @author       jellyfish-p, Fengyi-cy
 // @license      MIT
@@ -599,33 +599,55 @@
 
       // 优先使用油猴专用的 GM_xmlhttpRequest 解决跨域限制
       if (typeof GM_xmlhttpRequest !== 'undefined') {
-        GM_xmlhttpRequest({
-          method: 'POST',
-          url: endpoint,
-          headers: headers,
-          data: JSON.stringify(body),
-          timeout: 45000,
-          onload: function (res) {
-            try {
-              const data = JSON.parse(res.responseText);
-              if (res.status >= 200 && res.status < 300) {
-                const answer = data.choices?.[0]?.message?.content || '';
-                resolve(answer);
-              } else {
-                const errMsg = data.error?.message || `HTTP ${res.status}: ${res.statusText}`;
-                reject(new Error(errMsg));
+        let settled = false;
+        let req = null;
+        let guardTimer = null;
+        const done = (fn, value) => {
+          if (settled) return;
+          settled = true;
+          if (guardTimer) clearTimeout(guardTimer);
+          fn(value);
+        };
+        guardTimer = setTimeout(() => {
+          try {
+            req?.abort?.();
+          } catch (e) {}
+          done(reject, new Error('请求超时 (45s)，请检查 API 地址与网络连接'));
+        }, 46000);
+        try {
+          req = GM_xmlhttpRequest({
+            method: 'POST',
+            url: endpoint,
+            headers: headers,
+            data: JSON.stringify(body),
+            timeout: 45000,
+            onload: function (res) {
+              try {
+                const data = JSON.parse(res.responseText);
+                if (res.status >= 200 && res.status < 300) {
+                  const answer = data.choices?.[0]?.message?.content || '';
+                  done(resolve, answer);
+                } else {
+                  const errMsg = data.error?.message || `HTTP ${res.status}: ${res.statusText}`;
+                  done(reject, new Error(errMsg));
+                }
+              } catch (e) {
+                done(reject, new Error(`响应数据解析失败: ${res.responseText.slice(0, 100)}`));
               }
-            } catch (e) {
-              reject(new Error(`响应数据解析失败: ${res.responseText.slice(0, 100)}`));
+            },
+            ontimeout: function () {
+              done(reject, new Error('请求超时 (45s)，请检查 API 地址与网络连接'));
+            },
+            onabort: function () {
+              done(reject, new Error('网络请求被中断，请检查网络或代理设置'));
+            },
+            onerror: function () {
+              done(reject, new Error('网络请求异常，请检查接口地址与代理设置'));
             }
-          },
-          ontimeout: function () {
-            reject(new Error('请求超时 (45s)，请检查 API 地址与网络连接'));
-          },
-          onerror: function (err) {
-            reject(new Error('网络请求异常，请检查接口地址与代理设置'));
-          }
-        });
+          });
+        } catch (e) {
+          done(reject, new Error('发起网络请求失败: ' + (e && e.message ? e.message : e)));
+        }
       } else {
         // 原生 fetch 降级处理：同样提供超时，避免请求永久占用任务队列
         const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;

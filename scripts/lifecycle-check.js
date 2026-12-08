@@ -282,6 +282,19 @@ test('execWork retries transient failure in serial skipAnswered mode before paus
   assert.equal(s.runner.blockedNextRouteKey, '', 'successful retry must not block next chapter');
 });
 
+test('hanging GM_xmlhttpRequest settles on watchdog timeout and aborts request', async () => {
+  const r = runtime();
+  let aborted = false;
+  r.sandbox.GM_xmlhttpRequest = () => ({
+    abort() { aborted = true; }
+  });
+  let errMsg = '';
+  r.requestOpenAI('test', null, { openaiApiKey: 'test-only' }).catch((e) => { errMsg = e.message; });
+  await r.advance(47000);
+  assert.equal(aborted, true, 'watchdog must abort hung GM_xmlhttpRequest');
+  assert.match(errMsg, /超时/, 'watchdog must reject hung GM_xmlhttpRequest with timeout error');
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {
